@@ -13,14 +13,16 @@
       "input_state": "unencrypted",
       "output_state": "encrypted",
       "location": "builtin",
-      "name": "ew_encrypt"
+      "name": "ew_encrypt",
+      "params": "gcrypt,aes256"
     },
     {
       "device": "CPU",
       "input_state": "encrypted",
       "output_state": "unencrypted",
       "location": "builtin",
-      "name": "ew_decrypt"
+      "name": "ew_decrypt",
+      "params" : "gcrypt,aes256"
     }
   ],
   "name": "ew_enc"

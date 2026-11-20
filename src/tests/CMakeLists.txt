@@ -81,6 +81,7 @@ set(PROGRAMS
   misc/vpicio_verify
   misc/bdcats
   misc/vpic_bdcats
+  misc/ew_enc
   tags/kvtag_add_get
   tags/kvtag_query
   region/region_transfer_query

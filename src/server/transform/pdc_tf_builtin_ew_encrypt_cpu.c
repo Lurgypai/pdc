@@ -9,10 +9,55 @@
 #ifdef ENABLE_TF_ENCRYPTION
 // #include <sodium.h>
 #include <enc_wrapper.h>
+#include <string.h>
 
 typedef struct encrypt_params_t {
     pdc_tf_region_t unencrypted_region;
 } encrypt_params_t;
+
+static inline bool parse_params(char* params_str, enc_config* conf) {
+    // copy because we mutate with strsep
+    char* params = strdup(params_str);
+    char *cursor = params;
+    
+    // parse lib
+    char *token = strsep(&cursor, ",");
+    if(token == NULL) {
+        LOG_ERROR("Missing library param, expected \"<lib>,<alg>\"\n");
+        free(params);
+        return false;
+    }
+    if(strcmp(token, "gcrypt") == 0) {
+        conf->lib = enc_lib_gcrypt;
+    }
+    else {
+        LOG_ERROR("Invalid library param, expected \"<lib>,<alg>\"\n");
+        free(params);
+        return false;
+    }
+
+    // parse alg
+    token = strsep(&cursor, ",");
+    if(token == NULL) {
+        LOG_ERROR("Missing alg param, expected \"<lib>,<alg>\"\n");
+        free(params);
+        return false;
+    }
+    if(strcmp(token, "aes256") == 0) {
+        conf->alg = aes256;
+    } 
+    else if (strcmp(token, "chacha20") == 0) {
+        conf->alg = chacha20;
+    }
+    else {
+        LOG_ERROR("Invalid alg param, expected \"<lib>,<alg>\"\n");
+        free(params);
+        return false;
+    }
+
+    free(params);
+    return true;
+}
 
 bool
 pdc_tf_builtin_ew_encrypt(pdc_tf_internal_param *internal_param, char *params_str, void **region_data,
@@ -22,9 +67,11 @@ pdc_tf_builtin_ew_encrypt(pdc_tf_internal_param *internal_param, char *params_st
     PDCtf_log_pdc_region_t(input_region);
 
     enc_config conf = {
-        .alg = aes256,
-        .lib = enc_lib_gcrypt
+        .lib = enc_lib_dummy,
+        .alg = aes256
     };
+
+    if(!parse_params(params_str, &conf)) return false;
 
     enc_load_config(conf);
 
@@ -41,9 +88,12 @@ pdc_tf_builtin_ew_encrypt(pdc_tf_internal_param *internal_param, char *params_st
     char *ciphertext     = malloc(ciphertext_len);
     if (!ciphertext) {
         LOG_ERROR("Failed to allocate ciphertext buffer\n");
+        free(nonce);
+        free(key);
         return false;
     }
 
+    enc_set_nonce(nonce, nonce_size);
     enc_encrypt((char*)*region_data, plaintext_len, ciphertext, plaintext_len);
     memcpy(ciphertext + plaintext_len, nonce, nonce_size);
 
@@ -73,8 +123,10 @@ pdc_tf_builtin_ew_decrypt(pdc_tf_internal_param *internal_param, char *params_st
 
     enc_config conf = {
         .alg = aes256,
-        .lib = enc_lib_gcrypt
+        .lib = enc_lib_dummy
     };
+
+    if(!parse_params(params_str, &conf)) return false;
 
     enc_load_config(conf);
 
@@ -94,6 +146,8 @@ pdc_tf_builtin_ew_decrypt(pdc_tf_internal_param *internal_param, char *params_st
 
     if (ciphertext_len < nonce_size) {
         LOG_ERROR("Ciphertext too short\n");
+        free(nonce);
+        free(key);
         return false;
     }
 
@@ -104,6 +158,8 @@ pdc_tf_builtin_ew_decrypt(pdc_tf_internal_param *internal_param, char *params_st
     unsigned char *plaintext = malloc(plaintext_len);
     if (!plaintext) {
         LOG_ERROR("Failed to allocate plaintext buffer\n");
+        free(nonce);
+        free(key);
         return false;
     }
 
@@ -116,7 +172,6 @@ pdc_tf_builtin_ew_decrypt(pdc_tf_internal_param *internal_param, char *params_st
 
     free(nonce);
     free(key);
-
     LOG_DEBUG("Decryption succeeded, plaintext length: %zu bytes\n", plaintext_len);
     return true;
 }
