@@ -4,25 +4,44 @@
       "name": "unencrypted"
     },
     {
-      "name": "encrypted"
+      "name": "encrytpted_gcrypt_aes256"
+    },
+    {
+      "name": "encrypted_gcrypt_chacha20"
     }
   ],
   "functions": [
     {
       "device": "CPU",
       "input_state": "unencrypted",
-      "output_state": "encrypted",
+      "output_state": "encrypted_gcrypt_aes256",
       "location": "builtin",
       "name": "ew_encrypt",
       "params": "gcrypt,aes256"
     },
     {
       "device": "CPU",
-      "input_state": "encrypted",
+      "input_state": "encrypted_gcrypt_aes256",
       "output_state": "unencrypted",
       "location": "builtin",
       "name": "ew_decrypt",
       "params" : "gcrypt,aes256"
+    },
+    {
+      "device": "CPU",
+      "input_state": "unencrypted",
+      "output_state": "encrypted_gcrypt_chacha20",
+      "location": "builtin",
+      "name": "ew_encrypt",
+      "params": "gcrypt,chacha20"
+    },
+    {
+      "device": "CPU",
+      "input_state": "encrypted_gcrypt_chacha20",
+      "output_state": "unencrypted",
+      "location": "builtin",
+      "name": "ew_decrypt",
+      "params" : "gcrypt,chacha20"
     }
   ],
   "name": "ew_enc"

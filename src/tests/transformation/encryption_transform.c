@@ -123,7 +123,7 @@ main(int argc, char **argv)
         data[i] = i;
 
     pdcid_t dg_id = PDCtf_dg_json_create(TF_GRAPHS_DIR "ew_enc.json");
-    PDCtf_attach_to_region(dg_id, obj1, reg_global, "unencrypted", "encrypted");
+    PDCtf_attach_to_region(dg_id, obj1, reg_global, "unencrypted", "encrypted_gcrypt_aes256");
 
     // write transfer request
     TASSERT((transfer_request = PDCregion_transfer_create(data, PDC_WRITE, obj1, reg, reg_global)) != 0,
