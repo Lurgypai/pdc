@@ -238,19 +238,15 @@ PDC_build_mercury_na_info_string(const char *hg_transport, int port, int cxi_pid
     const char *hostname  = getenv("HG_HOST");
 
     if (hostname == NULL || hostname[0] == '\0') {
-        if (PDC_is_cxi_mercury_transport(hg_transport) == TRUE) {
+        if (PDC_is_cxi_mercury_transport(hg_transport) == TRUE)
             PDC_get_default_cxi_endpoint(host_buf, host_buf_len, pdc_server_rank_g, cxi_pid_base);
-            hostname = host_buf;
-            if (pdc_server_rank_g == 0)
-                LOG_INFO("Environment variable HG_HOST was NOT set, default to %s\n", hostname);
-        }
         else {
             memset(host_buf, 0, host_buf_len);
             gethostname(host_buf, host_buf_len - 1);
-            hostname = host_buf;
-            if (pdc_server_rank_g == 0)
-                LOG_INFO("Environment variable HG_HOST was NOT set, default to %s\n", hostname);
         }
+        hostname = host_buf;
+        if (pdc_server_rank_g == 0)
+            LOG_INFO("Environment variable HG_HOST was NOT set, default to %s\n", hostname);
     }
     else
         LOG_INFO("Environment variable HG_HOST was set\n");
@@ -857,9 +853,8 @@ PDC_Server_init(int port, hg_class_t **hg_class, hg_context_t **hg_context)
     int                 i         = 0;
     char                self_addr_string[ADDR_MAX];
     char                na_info_string[NA_STRING_INFO_LEN];
-    char *              hostname      = NULL;
-    pbool_t             free_hostname = false;
-    struct hg_init_info init_info     = {0};
+    char                host_buf[HOSTNAME_LEN];
+    struct hg_init_info init_info = {0};
 
     /* Set the default mercury transport
      * but enable overriding that to any of:
@@ -902,18 +897,10 @@ PDC_Server_init(int port, hg_class_t **hg_class, hg_context_t **hg_context)
         if (strpbrk(hg_transport, ";&|`$<>") != NULL)
             hg_transport = default_hg_transport;
     }
-    if ((hostname = getenv("HG_HOST")) == NULL) {
-        hostname = PDC_malloc(HOSTNAME_LEN);
-        memset(hostname, 0, HOSTNAME_LEN);
-        gethostname(hostname, HOSTNAME_LEN - 1);
-        free_hostname = true;
-        if (pdc_server_rank_g == 0)
-            LOG_INFO("Environment variable HG_HOST was NOT set, default to %s\n", hostname);
-    }
-    else
-        LOG_INFO("Environment variable HG_HOST was set\n");
-
-    snprintf(na_info_string, NA_STRING_INFO_LEN, "%s://%s:%d", hg_transport, hostname, port);
+    ret_value = PDC_build_mercury_na_info_string(hg_transport, port, cxi_pid_base, na_info_string,
+                                                 sizeof(na_info_string), host_buf, sizeof(host_buf));
+    if (ret_value != SUCCEED)
+        PGOTO_ERROR(FAIL, "Error building Mercury connection string");
 
     if (pdc_server_rank_g == 0)
         LOG_INFO("Connection string: %s\n", na_info_string);
@@ -2341,11 +2328,9 @@ PDC_Server_loop(hg_context_t *hg_context)
 {
     FUNC_ENTER(NULL);
 
-    perr_t          ret_value = SUCCEED;
-    hg_return_t     hg_ret;
-    unsigned int    actual_count;
-    struct timespec hg_progress_start, hg_progress_end;
-    struct timespec total_time_start, total_time_end;
+    perr_t       ret_value = SUCCEED;
+    hg_return_t  hg_ret;
+    unsigned int actual_count;
 #ifdef PDC_ENABLE_CHECKPOINT
     int     checkpoint_interval  = 1;
     clock_t last_checkpoint_time = 0, cur_time;
@@ -2353,7 +2338,6 @@ PDC_Server_loop(hg_context_t *hg_context)
 
     /* Poke progress engine and check for events */
     do {
-        clock_gettime(CLOCK_MONOTONIC, &total_time_start);
 #ifdef PDC_ENABLE_CHECKPOINT
         checkpoint_interval++;
         // Avoid calling clock() every operation
@@ -2376,22 +2360,7 @@ PDC_Server_loop(hg_context_t *hg_context)
 
         if (hg_atomic_cas32(&close_server_g, 1, 1))
             break;
-        clock_gettime(CLOCK_MONOTONIC, &hg_progress_start);
         hg_ret = HG_Progress(hg_context, 200);
-        clock_gettime(CLOCK_MONOTONIC, &hg_progress_end);
-        clock_gettime(CLOCK_MONOTONIC, &total_time_end);
-
-        double elapsed_total_time_sec = (total_time_end.tv_sec - total_time_start.tv_sec) +
-                                        (total_time_end.tv_nsec - total_time_start.tv_nsec) / 1e9;
-        // NOTE: this must be called after HG_Progress
-        double elapsed_progress_time_sec = (hg_progress_end.tv_sec - hg_progress_start.tv_sec) +
-                                           (hg_progress_end.tv_nsec - hg_progress_start.tv_nsec) / 1e9;
-        // NOTE: this must be called after HG_Progress
-        /*if (pdc_tf_update_profiler(elapsed_total_time_sec, elapsed_progress_time_sec) != SUCCEED) {
-            LOG_ERROR("Error updating profiler\n");
-            ret_value = FAIL;
-            break;
-        }*/
     } while (hg_ret == HG_SUCCESS || hg_ret == HG_TIMEOUT);
 
     if (hg_ret == HG_SUCCESS)
