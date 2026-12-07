@@ -4,7 +4,7 @@
       "name": "unencrypted"
     },
     {
-      "name": "encrytpted_gcrypt_aes256"
+      "name": "encrypted_gcrypt_aes256"
     },
     {
       "name": "encrypted_gcrypt_chacha20"
