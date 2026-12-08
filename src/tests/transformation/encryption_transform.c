@@ -40,7 +40,7 @@
 #include "pdc.h"
 #include "test_helper.h"
 
-#define BUF_LEN 128
+#define BUF_LEN 127
 
 int
 main(int argc, char **argv)
@@ -121,8 +121,23 @@ main(int argc, char **argv)
     for (i = 0; i < BUF_LEN; ++i)
         data[i] = i;
 
-    pdcid_t dg_id = PDCtf_dg_json_create(TF_GRAPHS_DIR "ew_enc.json");
-    PDCtf_attach_to_region(dg_id, obj1, reg_global, "unencrypted", "encrypted_gcrypt_aes256");
+    const char *algorithm    = argc > 1 ? argv[1] : "aes256";
+    char       *client_state = "unencrypted";
+    char       *store_state  = "encrypted_gcrypt_aes256";
+    pdcid_t     dg_id;
+    if (strcmp(algorithm, "secretbox") == 0) {
+        client_state = "decrypted";
+        store_state  = "encrypted";
+        dg_id        = PDCtf_dg_json_create(TF_GRAPHS_DIR "libsod.json");
+    }
+    else {
+        if (strcmp(algorithm, "chacha20") == 0)
+            store_state = "encrypted_gcrypt_chacha20";
+        dg_id = PDCtf_dg_json_create(TF_GRAPHS_DIR "ew_enc.json");
+    }
+    TASSERT(dg_id != 0, "Created encryption graph", "Failed to create encryption graph");
+    TASSERT(PDCtf_attach_to_region(dg_id, obj1, reg_global, client_state, store_state) >= 0,
+            "Attached encryption graph", "Failed to attach encryption graph");
 
     // write transfer request
     TASSERT((transfer_request = PDCregion_transfer_create(data, PDC_WRITE, obj1, reg, reg_global)) != 0,

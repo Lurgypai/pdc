@@ -9,6 +9,7 @@
 #endif
 
 #include "pdc.h"
+#include "pdc_client_connect.h"
 
 #define CHUNK_DIM 512
 #define CHUNK_SIZE ((size_t)CHUNK_DIM * (size_t)CHUNK_DIM)
@@ -57,6 +58,11 @@ fatal_api(int rank, const char *what)
 int
 main(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "--version") == 0) {
+        puts("ew_enc 2");
+        return EXIT_SUCCESS;
+    }
+
     int rank = 0, size = 1;
 
 #ifdef ENABLE_MPI
@@ -231,7 +237,12 @@ main(int argc, char **argv)
         if (PDCprop_set_obj_type(obj_prop, PDC_INT) < 0)
             fatal_api(rank, "PDCprop_set_obj_type");
 
-        uint64_t dims[2] = {PDC_SIZE_UNLIMITED, PDC_SIZE_UNLIMITED};
+        /* Static partitioning divides the declared height across data servers.
+         * Pad it so each partition boundary falls between chunks. Splitting a
+         * chunk would prevent the transfer from matching its encryption graph. */
+        uint64_t partition_alignment = (uint64_t)pdc_server_num_g * CHUNK_DIM;
+        uint64_t object_height = ((height_elems - 1) / partition_alignment + 1) * partition_alignment;
+        uint64_t dims[2] = {width_elems, object_height};
         if (PDCprop_set_obj_dims(obj_prop, 2, dims) < 0)
             fatal_api(rank, "PDCprop_set_obj_dims");
 
@@ -314,6 +325,18 @@ main(int argc, char **argv)
             fatal_api(rank, "PDCregion_transfer_close");
         if (PDCregion_close(slots[t].remote_region) < 0)
             fatal_api(rank, "PDCregion_close(remote)");
+    }
+
+    if (access_type == PDC_READ) {
+        for (size_t t = 0; t < transfer_count; t++) {
+            for (size_t i = 0; i < CHUNK_SIZE; i++) {
+                if (data[t * CHUNK_SIZE + i] != (int32_t)i) {
+                    fprintf(stderr, "ERROR: rank %d read incorrect data in chunk %zu at element %zu\n", rank,
+                            t, i);
+                    fatal_api(rank, "read verification");
+                }
+            }
+        }
     }
 
     if (PDCregion_close(local_region) < 0)

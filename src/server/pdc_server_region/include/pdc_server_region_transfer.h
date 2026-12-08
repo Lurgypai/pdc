@@ -84,6 +84,7 @@ perr_t PDC_commit_request(uint64_t transfer_request_id);
  * Thread-safe function, lock required ahead of time.
  */
 perr_t PDC_finish_request(uint64_t transfer_request_id);
+perr_t PDC_fail_request(uint64_t transfer_request_id);
 
 /*
  * Search a linked list for a region transfer request.

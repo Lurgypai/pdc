@@ -79,24 +79,6 @@ else()
   message(STATUS "LIBSODIUM_ROOT_DIR not set -- secret_box_encrypt/decrypt transformation disabled")
 endif()
 
-# ENCWRAPPER -- pdc_tf_builtin_ew_encrypt_cpu.c only
-if(ENCWRAPPER_ROOT)
-  find_path(ENCWRAPPER_INCLUDE_DIR NAMES enc_wrapper.h PATHS "${ENCWRAPPER_ROOT}/include")
-  find_library(ENCWRAPPER_LIBRARY NAMES enc_wrapper PATHS "${ENCWRAPPER_ROOT}/lib")
-  if(NOT ENCWRAPPER_INCLUDE_DIR)
-    message(FATAL_ERROR "ENCWRAPPER_ROOT_DIR is set but could not find enc_wrapper headers in ${ENCWRAPPER_ROOT}/include")
-  endif()
-  if(NOT ENCWRAPPER_LIBRARY)
-    message(FATAL_ERROR "ENCWRAPPER_ROOT_DIR is set but could not find enc_wrapper library in ${ENCWRAPPER_ROOT}/lib")
-  endif()
-  include_directories(${ENCWRAPPER_INCLUDE_DIR})
-  link_libraries(${ENCWRAPPER_LIBRARY})
-  set(ENCWRAPPER_ENABLED 1)
-  add_compile_definitions(ENCWRAPPER_ENABLED=1)
-else()
-  message(STATUS "ENCWRAPPER_ROOT_DIR not set -- encrypt/decrypt transformation disabled")
-endif()
-
 # CUDA 
 if(CUDA_ROOT)
   # Find include directory
@@ -223,6 +205,31 @@ endif()
 
 # Project Name : PDC, Programming Language : C
 project(PDC C)
+
+# Keep ENCWRAPPER_ROOT_DIR as the existing opt-in for the gcrypt transforms.
+# Use libgcrypt directly for per-region cipher contexts and checked AEAD operations.
+if(ENCWRAPPER_ROOT)
+  find_path(PDC_GCRYPT_INCLUDE_DIR NAMES gcrypt.h
+            HINTS "$ENV{GCRYPT_ROOT_DIR}" "${ENCWRAPPER_ROOT}/../gcrypt" PATH_SUFFIXES include)
+  find_library(PDC_GCRYPT_LIBRARY NAMES gcrypt
+               HINTS "$ENV{GCRYPT_ROOT_DIR}" "${ENCWRAPPER_ROOT}/../gcrypt" PATH_SUFFIXES lib lib64)
+  if(NOT PDC_GCRYPT_INCLUDE_DIR OR NOT PDC_GCRYPT_LIBRARY)
+    message(FATAL_ERROR "The ew encryption transforms require libgcrypt. Set GCRYPT_ROOT_DIR to its installation prefix.")
+  endif()
+  find_path(PDC_GPG_ERROR_INCLUDE_DIR NAMES gpg-error.h
+            HINTS "$ENV{GPG_ERROR_ROOT_DIR}" "${ENCWRAPPER_ROOT}/../gpgerror" PATH_SUFFIXES include)
+  if(NOT PDC_GPG_ERROR_INCLUDE_DIR)
+    message(FATAL_ERROR "The ew encryption transforms require gpg-error.h. Set GPG_ERROR_ROOT_DIR to its installation prefix.")
+  endif()
+  find_package(Threads REQUIRED)
+  include_directories(${PDC_GCRYPT_INCLUDE_DIR} ${PDC_GPG_ERROR_INCLUDE_DIR})
+  link_libraries(${PDC_GCRYPT_LIBRARY} ${CMAKE_THREAD_LIBS_INIT})
+  set(ENCWRAPPER_ENABLED 1)
+  add_compile_definitions(ENCWRAPPER_ENABLED=1)
+else()
+  message(STATUS "ENCWRAPPER_ROOT_DIR not set -- ew_encrypt/ew_decrypt transformations disabled")
+endif()
+
 
 # Existing GPU builtins (pdc_tf_builtin_zfp_gpu.c etc.) are plain .c files
 # that only call the CUDA runtime API plus a third-party library's own
