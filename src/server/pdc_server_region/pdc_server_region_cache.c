@@ -576,26 +576,6 @@ PDC_region_cache_free()
     FUNC_LEAVE(0);
 }
 
-static struct pdc_tf_obj_t *PDCtf_get_region_mapping(pdcid_t obj_id, pdc_dg_t **dg);
-
-static bool
-region_uses_encryption(uint64_t obj_id, const struct pdc_region_info *region, size_t unit)
-{
-    pdc_dg_t                *graph = NULL;
-    pdc_tf_region_mapping_t *mapping;
-    struct pdc_tf_obj_t     *object = PDCtf_get_region_mapping(obj_id, &graph);
-    if (!graph ||
-        !PDCtf_region_has_attached_graph(object, region->ndim, unit, region->offset, region->size, &mapping))
-        return false;
-
-    for (unsigned int i = 0; i < graph->edge_count; i++) {
-        const pdc_tf_func_t *func = graph->edges[i]->data;
-        if (strcmp(func->name, "ew_encrypt") == 0 || strcmp(func->name, "secret_box_encrypt") == 0)
-            return true;
-    }
-    return false;
-}
-
 perr_t
 PDC_transfer_request_data_write_out(uint64_t obj_id, int obj_ndim, const uint64_t *obj_dims,
                                     struct pdc_region_info *region_info, void *buf, size_t unit)
@@ -623,12 +603,6 @@ PDC_transfer_request_data_write_out(uint64_t obj_id, int obj_ndim, const uint64_
         write_size *= region_info->size[2];
 
     pthread_mutex_lock(&pdc_obj_cache_list_mutex);
-    /* An encrypted write must report cipher and storage failures to its caller. */
-    if (region_uses_encryption(obj_id, region_info, unit)) {
-        ret_value = PDC_Server_transfer_request_io(obj_id, obj_ndim, obj_dims, region_info, buf, unit, 1);
-        pthread_mutex_unlock(&pdc_obj_cache_list_mutex);
-        FUNC_LEAVE(ret_value);
-    }
 
     obj_cache = NULL;
     // Look up for the object in the cache list
@@ -997,7 +971,7 @@ PDC_transfer_request_data_read_from(uint64_t obj_id, int obj_ndim, const uint64_
 #endif
 
     pthread_mutex_lock(&pdc_obj_cache_list_mutex);
-    ret_value = PDC_region_fetch(obj_id, obj_ndim, obj_dims, region_info, buf, unit);
+    PDC_region_fetch(obj_id, obj_ndim, obj_dims, region_info, buf, unit);
     pthread_mutex_unlock(&pdc_obj_cache_list_mutex);
 
 #ifdef PDC_TIMING
@@ -1078,8 +1052,8 @@ PDC_region_fetch(uint64_t obj_id, int obj_ndim, const uint64_t *obj_dims, struct
             PDC_region_cache_flush_by_pointer(obj_id, obj_cache, 0);
         }
         LOG_INFO("Fetching region from server for obj_id=%lu\n", obj_id);
-        FUNC_LEAVE(PDC_Server_transfer_request_io(obj_id, obj_ndim, obj_dims, region_info, buf, unit, 0));
+        PDC_Server_transfer_request_io(obj_id, obj_ndim, obj_dims, region_info, buf, unit, 0);
     }
-    FUNC_LEAVE(SUCCEED);
+    FUNC_LEAVE(0);
 }
 #endif

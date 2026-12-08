@@ -59,8 +59,7 @@ typedef struct region_info_transfer_t {
 typedef enum {
     PDC_TRANSFER_STATUS_COMPLETE  = 0,
     PDC_TRANSFER_STATUS_PENDING   = 1,
-    PDC_TRANSFER_STATUS_NOT_FOUND = 2,
-    PDC_TRANSFER_STATUS_FAILED    = 3
+    PDC_TRANSFER_STATUS_NOT_FOUND = 2
 } pdc_transfer_status_t;
 
 /*********************/

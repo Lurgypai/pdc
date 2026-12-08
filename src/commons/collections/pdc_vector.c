@@ -56,12 +56,11 @@ pdc_vector_add(PDC_VECTOR *vector, void *item)
 
     // Expand the array of items if necessary.
     if (vector->item_count >= vector->capacity) {
-        size_t capacity = vector->capacity * vector->expansion_factor;
-        void **items    = realloc(vector->items, capacity * sizeof(*items));
-        if (!items)
+        vector->capacity *= vector->expansion_factor;
+        vector->items = (void **)realloc(vector->items, vector->capacity * sizeof(void *));
+        if (vector->items == NULL) {
             return;
-        vector->items    = items;
-        vector->capacity = capacity;
+        }
     }
 
     // Add the new item to the end of the array.

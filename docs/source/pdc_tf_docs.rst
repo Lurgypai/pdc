@@ -1074,16 +1074,39 @@ SecretBox Encryption — CPU
 Uses ``libsodium``'s ``crypto_secretbox_easy`` (XSalsa20-Poly1305) for authenticated
 symmetric encryption. Provides both confidentiality and integrity verification.
 
-Set ``PDC_TF_SECRET_BOX_KEY`` in every PDC server rank's environment to the
-same 32-byte key encoded as 64 hexadecimal digits. Generate a key with
-``openssl rand -hex 32``, and retain it securely for reads. Encryption
-generates a fresh nonce for each region and stores it before the authentication
-tag and ciphertext. Decryption checks the stored region length and verifies
-the tag before returning plaintext with its original shape.
+Key and Nonce
+-------------
 
-The old Secret Box format used a public all-zero key and nonce. To recover
-existing data during migration, set ``PDC_TF_SECRET_BOX_ALLOW_LEGACY=1``. This
-enables reads of the old format. Disable it after re-encrypting the data.
+The key and nonce are module-level zero-initialized arrays:
+
+.. code-block:: c
+
+   unsigned char key[crypto_secretbox_KEYBYTES]     = {0};
+   unsigned char nonce[crypto_secretbox_NONCEBYTES] = {0};
+
+.. warning::
+
+   These are currently hardcoded to zero and must be configured before production use.
+   Using a zero key and nonce provides no real security.
+
+pdc_tf_builtin_encrypt
+------------------------
+
+- Allocates a ciphertext buffer of size ``plaintext_len + crypto_secretbox_MACBYTES``.
+  The extra bytes hold the Poly1305 authentication MAC.
+- Calls ``crypto_secretbox_easy`` and replaces ``*region_data`` with the ciphertext.
+- Sets output region to ``{ndim=1, pdc_var_type=PDC_CHAR, size[0]=ciphertext_len}``.
+- Saves the original region via ``SET_FUNC_PARAMS("secret_box_encrypt", PDC_TF_CPU_DEVICE, ...)``.
+
+pdc_tf_builtin_decrypt
+------------------------
+
+- Retrieves the saved original region descriptor.
+- Calls ``crypto_secretbox_open_easy`` to verify the MAC and decrypt.
+- Returns ``false`` immediately if MAC verification fails — this indicates either
+  data corruption or tampering.
+- On success, restores ``output_region`` to the original unencrypted shape.
+
 
 Libgcrypt Encryption
 --------------------
@@ -1092,9 +1115,8 @@ Libgcrypt Encryption
 ``gcrypt,aes256`` (AES-256-GCM) and ``gcrypt,chacha20`` (ChaCha20-Poly1305).
 Set ``PDC_TF_EW_KEY`` on each server rank to the same 32-byte hexadecimal key.
 Each region is stored as a random 12-byte nonce, the encrypted bytes, and a
-16-byte authentication tag. The server writes encrypted regions to disk before
-completing the corresponding write transfer. Files emitted by the previous Libgcrypt transform
-after a missing-key failure could contain invalid data and need to be rewritten.
+16-byte authentication tag. Rewrite data created with the previous Libgcrypt
+transform from the original plaintext.
 
 The existing ``ENCWRAPPER_ROOT_DIR`` build setting enables these transforms.
 Use ``GCRYPT_ROOT_DIR`` and ``GPG_ERROR_ROOT_DIR`` for dependencies installed

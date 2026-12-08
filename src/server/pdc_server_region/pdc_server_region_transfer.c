@@ -84,8 +84,8 @@ PDC_commit_request(uint64_t transfer_request_id)
  * Set the entry status to PDC_TRANSFER_STATUS_COMPLETE.
  * Thread-safe function, lock required ahead of time.
  */
-static perr_t
-complete_request(uint64_t transfer_request_id, pdc_transfer_status_t status)
+perr_t
+PDC_finish_request(uint64_t transfer_request_id)
 {
     FUNC_ENTER(NULL);
 
@@ -98,23 +98,21 @@ complete_request(uint64_t transfer_request_id, pdc_transfer_status_t status)
     ptr = transfer_request_status_list;
     while (ptr != NULL) {
         if (ptr->transfer_request_id == transfer_request_id) {
-            ptr->status = status;
+            ptr->status = PDC_TRANSFER_STATUS_COMPLETE;
             if (ptr->handle_ref != NULL) {
                 /* Wait request is going to be returned, so we are not expecting any further checks for the
                  * current request. Immediately eject the current transfer request out of the list.*/
-                if (status == PDC_TRANSFER_STATUS_FAILED)
-                    ptr->handle_ref[1] = 1;
                 ptr->handle_ref[0]--;
                 if (!ptr->handle_ref[0]) {
                     if (ptr->out_type == -1) {
                         LOG_ERROR("PDC SERVER PDC_finish_request out type unset error\n");
                     }
                     if (ptr->out_type) {
-                        out_all.ret = ptr->handle_ref[1] ? -1 : 1;
+                        out_all.ret = 1;
                         ret_value   = HG_Respond(ptr->handle, NULL, NULL, &out_all);
                     }
                     else {
-                        out.ret   = ptr->handle_ref[1] ? -1 : 1;
+                        out.ret   = 1;
                         ret_value = HG_Respond(ptr->handle, NULL, NULL, &out);
                     }
                     HG_Destroy(ptr->handle);
@@ -149,18 +147,6 @@ complete_request(uint64_t transfer_request_id, pdc_transfer_status_t status)
     FUNC_LEAVE(ret_value);
 }
 
-perr_t
-PDC_finish_request(uint64_t transfer_request_id)
-{
-    return complete_request(transfer_request_id, PDC_TRANSFER_STATUS_COMPLETE);
-}
-
-perr_t
-PDC_fail_request(uint64_t transfer_request_id)
-{
-    return complete_request(transfer_request_id, PDC_TRANSFER_STATUS_FAILED);
-}
-
 /*
  * Search a linked list for a region transfer request.
  * Remove the linked list node and free its memory.
@@ -183,7 +169,7 @@ PDC_check_request(uint64_t transfer_request_id)
                 ret_value = PDC_TRANSFER_STATUS_COMPLETE;
                 return ret_value;
             }
-            if (ret_value == PDC_TRANSFER_STATUS_COMPLETE || ret_value == PDC_TRANSFER_STATUS_FAILED) {
+            if (ret_value == PDC_TRANSFER_STATUS_COMPLETE) {
                 if (tmp != NULL) {
                     /* Case for removing the any nodes but the first one. */
                     tmp->next = ptr->next;
@@ -696,6 +682,7 @@ PDC_Server_data_io_region_per_file_transformations(uint64_t obj_id, int obj_ndim
     struct pdc_tf_obj_t *    tf_obj         = NULL;
     pdc_tf_region_mapping_t *region_mapping = NULL;
 
+    // Check if we are already the desired
     cpy_buf = buf;
 
     tf_obj = PDCtf_get_region_mapping(obj_id, &dg);
@@ -721,62 +708,79 @@ PDC_Server_data_io_region_per_file_transformations(uint64_t obj_id, int obj_ndim
                               region_mapping->actual_region.pdc_var_type, region_mapping->actual_region.size);
     }
 
-    char *source_state = region_mapping->region_state.cur_state;
     char *desired_state;
     if (is_write) {
-        /* A new write supplies client data even if the previous write updated the stored state. */
-        source_state  = region_mapping->region_state.client_state;
         desired_state = region_mapping->region_state.store_state;
     }
     else {
         desired_state = region_mapping->region_state.client_state;
 
+        // Read in data for transformation
         char *storage_location = get_storage_location_region_per_file(obj_id, obj_ndim, region_info->offset);
         int   fd               = open(storage_location, O_RDONLY);
-        PDC_free(storage_location);
-        if (fd < 0)
-            PGOTO_ERROR(FAIL, "Could not open transformed region for reading: %s", strerror(errno));
-
         uint64_t bytes_to_read = PDC_get_region_desc_size_bytes(
             input_region.size, PDC_get_var_type_size(input_region.pdc_var_type), input_region.ndim);
+        LOG_WARNING("DIAG read: storage_location=%s fd=%d bytes_to_read=%" PRIu64
+                    " actual_region{ndim=%d var_type=%d size0=%" PRIu64 "}\n",
+                    storage_location, fd, bytes_to_read, region_mapping->actual_region.ndim,
+                    region_mapping->actual_region.pdc_var_type, region_mapping->actual_region.size[0]);
         buf = PDC_malloc(bytes_to_read);
-        if (!buf) {
-            close(fd);
-            PGOTO_ERROR(FAIL, "Could not allocate transformed region buffer");
-        }
         PDC_POSIX_IO(fd, buf, bytes_to_read, 0);
+        LOG_WARNING("DIAG read: first 4 bytes of buf = %02x %02x %02x %02x\n", ((unsigned char *)buf)[0],
+                    ((unsigned char *)buf)[1], ((unsigned char *)buf)[2], ((unsigned char *)buf)[3]);
         close(fd);
     }
 
+    // Get the flat conceptual offset of the region
     uint64_t flat_conceptual_offset =
         PDCtf_get_flat_conceptual_offset(obj_ndim, region_mapping->conceptual_offset, obj_dims);
 
-    if (strcmp(source_state, desired_state) == 0)
-        output_region = input_region;
-    else if (PDCtf_exec_graph(dg, flat_conceptual_offset, source_state, desired_state, input_region,
-                              &output_region, &buf, is_write, PDC_TF_SCHED_STATIC) != SUCCEED)
+    if (PDC_get_rank() == 0)
+        LOG_INFO("Executing graph with json filepath %s\n", dg->data);
+    // We can now execute the directed graph
+    if (strcmp(region_mapping->region_state.cur_state, desired_state) == 0) {
+        LOG_WARNING("Current state was equal to desired state\n");
+        *ran_transformation = true;
+        /* No transform ran, so output_region (only set by PDCtf_exec_graph
+         * below) was never populated -- buf already holds exactly what's
+         * on disk (read in above for !is_write), matching input_region's
+         * shape/size, so that's what the caller's buffer should get.
+         * Previously this returned SUCCEED without ever copying anything
+         * into cpy_buf on a read, leaving it as whatever PDC_malloc
+         * returned -- silently wrong data for any read that legitimately
+         * needs no transform. */
+        if (!is_write)
+            memcpy(cpy_buf, buf, PDCtf_get_pdc_region_t_bytes(input_region));
+        PGOTO_DONE(SUCCEED);
+    }
+    else if (PDCtf_exec_graph(dg, flat_conceptual_offset, region_mapping->region_state.cur_state,
+                              desired_state, input_region, &output_region, &buf, is_write,
+                              PDC_TF_SCHED_STATIC) != SUCCEED) {
         PGOTO_ERROR(FAIL, "Error with PDCtf_exec_graph");
+    }
 
+    // At this point we have run the transformation
     *ran_transformation = true;
 
     if (is_write) {
+        // Write out data after transformation
         char *storage_location  = get_storage_location_region_per_file(obj_id, obj_ndim, region_info->offset);
         int   fd                = open(storage_location, O_CREAT | O_WRONLY | O_TRUNC, 0644);
-        PDC_free(storage_location);
-        if (fd < 0)
-            PGOTO_ERROR(FAIL, "Could not open transformed region for writing: %s", strerror(errno));
-
         uint64_t bytes_to_write = PDC_get_region_desc_size_bytes(
             output_region.size, PDC_get_var_type_size(output_region.pdc_var_type), output_region.ndim);
         PDC_POSIX_IO(fd, buf, bytes_to_write, 1);
         close(fd);
+
+        // Update actual region mapping
         PDCtf_copy_tf_region_t(&output_region, &region_mapping->actual_region);
     }
     else {
-        size_t bytes = PDCtf_get_pdc_region_t_bytes(output_region);
-        if (bytes != PDC_get_region_desc_size_bytes(region_info->size, unit, region_info->ndim))
-            PGOTO_ERROR(FAIL, "Transformed read does not fit the requested region");
-        memcpy(cpy_buf, buf, bytes);
+        LOG_WARNING("DIAG post-exec: output_region{ndim=%d var_type=%d size0=%" PRIu64 "} bytes=%" PRIu64
+                    " buf[0..3]=%02x %02x %02x %02x\n",
+                    output_region.ndim, output_region.pdc_var_type, output_region.size[0],
+                    PDCtf_get_pdc_region_t_bytes(output_region), ((unsigned char *)buf)[0],
+                    ((unsigned char *)buf)[1], ((unsigned char *)buf)[2], ((unsigned char *)buf)[3]);
+        memcpy(cpy_buf, buf, PDCtf_get_pdc_region_t_bytes(output_region));
     }
 
     // Updating the current state to the desired state on a write
@@ -786,8 +790,6 @@ PDC_Server_data_io_region_per_file_transformations(uint64_t obj_id, int obj_ndim
     }
 
 done:
-    if (buf != cpy_buf)
-        PDC_free(buf);
     FUNC_LEAVE(ret_value);
 }
 

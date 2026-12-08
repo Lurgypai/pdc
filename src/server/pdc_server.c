@@ -1058,12 +1058,6 @@ drc_access_again:
     PDC_Server_metadata_index_init(pdc_server_size_g, pdc_server_rank_g);
 #endif
 
-    /* Checkpoint restoration links saved graphs to the builtin functions. */
-    if (PDCtf_init_builtin_funcs() != SUCCEED)
-        PGOTO_ERROR(FAIL, "Error with PDCtf_init_builtin_funcs");
-    if (PDCan_init_builtin_funcs() != SUCCEED)
-        PGOTO_ERROR(FAIL, "Error with PDCan_init_builtin_funcs");
-
     // TODO: support restart with different number of servers than previous run
     char checkpoint_file[ADDR_MAX + sizeof(int) + 1];
     if (is_restart_g == 1) {
@@ -1106,6 +1100,11 @@ drc_access_again:
 #ifdef PDC_SERVER_CACHE
     PDC_region_server_cache_init();
 #endif
+
+    if (PDCtf_init_builtin_funcs() != SUCCEED)
+        PGOTO_ERROR(FAIL, "Error with PDCtf_init_builtin_funcs");
+    if (PDCan_init_builtin_funcs() != SUCCEED)
+        PGOTO_ERROR(FAIL, "Error with PDCan_init_builtin_funcs");
 
 done:
     FUNC_LEAVE(ret_value);
@@ -2173,10 +2172,6 @@ PDC_Server_restart(char *filename)
         }
 
         cur_obj_id_to_dg->dg = PDCtf_dg_json_create_common(json_filepath);
-        if (cur_obj_id_to_dg->dg == NULL) {
-            fclose(file);
-            PGOTO_ERROR(FAIL, "Could not restore transformation graph %s", json_filepath);
-        }
 
         // Checkpoint state and func params for dg
         for (int e_index = 0; e_index < cur_obj_id_to_dg->dg->edge_count; e_index++) {

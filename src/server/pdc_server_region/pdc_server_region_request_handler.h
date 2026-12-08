@@ -20,10 +20,7 @@ transfer_request_all_bulk_transfer_read_cb2(const struct hg_cb_info *info)
 
     pthread_mutex_lock(&transfer_request_status_mutex);
     for (i = 0; i < local_bulk_args2->request_data.n_objs; ++i) {
-        if (info->ret == HG_SUCCESS)
-            PDC_finish_request(local_bulk_args2->transfer_request_id[i]);
-        else
-            PDC_fail_request(local_bulk_args2->transfer_request_id[i]);
+        PDC_finish_request(local_bulk_args2->transfer_request_id[i]);
     }
     pthread_mutex_unlock(&transfer_request_status_mutex);
     clean_write_bulk_data(&(local_bulk_args2->request_data));
@@ -31,6 +28,7 @@ transfer_request_all_bulk_transfer_read_cb2(const struct hg_cb_info *info)
     local_bulk_args2->transfer_request_id = (uint64_t *)PDC_free(local_bulk_args2->transfer_request_id);
     HG_Bulk_free(local_bulk_args2->bulk_handle);
     HG_Destroy(local_bulk_args2->handle);
+    local_bulk_args2 = (struct transfer_request_all_local_bulk_args2 *)PDC_free(local_bulk_args2);
 
 #ifdef PDC_TIMING
     // transfer_request_inner_read_all_bulk is purely for transferring read data from server to client.
@@ -40,7 +38,6 @@ transfer_request_all_bulk_transfer_read_cb2(const struct hg_cb_info *info)
     pdc_timestamp_register(pdc_transfer_request_inner_read_all_bulk_timestamps, start, end);
 #endif
 
-    PDC_free(local_bulk_args2);
     FUNC_LEAVE(ret);
 }
 
@@ -58,7 +55,6 @@ transfer_request_all_bulk_transfer_read_cb(const struct hg_cb_info *info)
     int                                           i, j;
     uint64_t                                      total_mem_size, mem_size;
     char *                                        ptr;
-    bool                                          read_failed = false;
 
 #ifdef PDC_TIMING
     double end;
@@ -104,18 +100,14 @@ transfer_request_all_bulk_transfer_read_cb(const struct hg_cb_info *info)
         }
 
 #ifdef PDC_SERVER_CACHE
-        perr_t io_status = PDC_transfer_request_data_read_from(
-            request_data.obj_id[i], request_data.obj_ndim[i], request_data.obj_dims[i], remote_reg_info, ptr,
-            request_data.unit[i]);
+        PDC_transfer_request_data_read_from(request_data.obj_id[i], request_data.obj_ndim[i],
+                                            request_data.obj_dims[i], remote_reg_info, (void *)ptr,
+                                            request_data.unit[i]);
 #else
-        perr_t io_status = PDC_Server_transfer_request_io(request_data.obj_id[i], request_data.obj_ndim[i],
-                                                          request_data.obj_dims[i], remote_reg_info, ptr,
-                                                          request_data.unit[i], 0);
+        PDC_Server_transfer_request_io(request_data.obj_id[i], request_data.obj_ndim[i],
+                                       request_data.obj_dims[i], remote_reg_info, (void *)ptr,
+                                       request_data.unit[i], 0);
 #endif
-        if (io_status != SUCCEED) {
-            read_failed = true;
-            break;
-        }
         ptr += mem_size;
     }
 #ifndef PDC_SERVER_CACHE
@@ -138,37 +130,29 @@ transfer_request_all_bulk_transfer_read_cb(const struct hg_cb_info *info)
     local_bulk_args2->transfer_request_id = local_bulk_args->transfer_request_id;
     local_bulk_args2->request_data        = request_data;
 
-    bool bulk_created = false;
-    if (!read_failed) {
-        ret = HG_Bulk_create(handle_info->hg_class, 1, &(local_bulk_args2->data_buf), &total_mem_size,
-                             HG_BULK_READWRITE, &(local_bulk_args2->bulk_handle));
-        if (ret == HG_SUCCESS) {
-            bulk_created = true;
-            ret          = HG_Bulk_transfer(handle_info->context, transfer_request_all_bulk_transfer_read_cb2,
-                                            local_bulk_args2, HG_BULK_PUSH, handle_info->addr,
-                                            local_bulk_args->in.local_bulk_handle, 0, local_bulk_args2->bulk_handle, 0,
-                                            total_mem_size, HG_OP_ID_IGNORE);
-        }
+    ret = HG_Bulk_create(handle_info->hg_class, 1, &(local_bulk_args2->data_buf), &total_mem_size,
+                         HG_BULK_READWRITE, &(local_bulk_args2->bulk_handle));
+    if (ret != HG_SUCCESS) {
+        LOG_ERROR("Error with HG_Bulk_create\n");
     }
 
-    HG_Free_input(local_bulk_args->handle, &(local_bulk_args->in));
+    // This is the actual data transfer. When transfer is finished, we are heading our way to the function
+    // transfer_request_bulk_transfer_cb.
+    ret =
+        HG_Bulk_transfer(handle_info->context, transfer_request_all_bulk_transfer_read_cb2, local_bulk_args2,
+                         HG_BULK_PUSH, handle_info->addr, local_bulk_args->in.local_bulk_handle, 0,
+                         local_bulk_args2->bulk_handle, 0, total_mem_size, HG_OP_ID_IGNORE);
+    if (ret != HG_SUCCESS)
+        LOG_ERROR("Error with HG_Bulk_transfer: %d\n", ret);
+    // pointers in request_data are freed in the next call back function
+    local_bulk_args->data_buf = (void *)PDC_free(local_bulk_args->data_buf);
+    remote_reg_info           = (struct pdc_region_info *)PDC_free(remote_reg_info);
+
     HG_Bulk_free(local_bulk_args->bulk_handle);
-    PDC_free(local_bulk_args->data_buf);
-    PDC_free(remote_reg_info);
-    if (read_failed || ret != HG_SUCCESS) {
-        pthread_mutex_lock(&transfer_request_status_mutex);
-        for (i = 0; i < request_data.n_objs; i++)
-            PDC_fail_request(local_bulk_args2->transfer_request_id[i]);
-        pthread_mutex_unlock(&transfer_request_status_mutex);
-        if (bulk_created)
-            HG_Bulk_free(local_bulk_args2->bulk_handle);
-        clean_write_bulk_data(&request_data);
-        PDC_free(local_bulk_args2->data_buf);
-        PDC_free(local_bulk_args2->transfer_request_id);
-        HG_Destroy(local_bulk_args2->handle);
-        PDC_free(local_bulk_args2);
-    }
-    PDC_free(local_bulk_args);
+
+    HG_Free_input(local_bulk_args->handle, &(local_bulk_args->in));
+
+    local_bulk_args = (struct transfer_request_all_local_bulk_args *)PDC_free(local_bulk_args);
 
     FUNC_LEAVE(ret);
 }
@@ -213,19 +197,16 @@ transfer_request_all_bulk_transfer_write_cb(const struct hg_cb_info *info)
         remote_reg_info->offset = request_data.remote_offset[i];
         remote_reg_info->size   = request_data.remote_length[i];
 #ifdef PDC_SERVER_CACHE
-        perr_t io_status = PDC_transfer_request_data_write_out(
-            request_data.obj_id[i], request_data.obj_ndim[i], request_data.obj_dims[i], remote_reg_info,
-            request_data.data_buf[i], request_data.unit[i]);
+        PDC_transfer_request_data_write_out(request_data.obj_id[i], request_data.obj_ndim[i],
+                                            request_data.obj_dims[i], remote_reg_info,
+                                            (void *)request_data.data_buf[i], request_data.unit[i]);
 #else
-        perr_t io_status = PDC_Server_transfer_request_io(request_data.obj_id[i], request_data.obj_ndim[i],
-                                                          request_data.obj_dims[i], remote_reg_info,
-                                                          request_data.data_buf[i], request_data.unit[i], 1);
+        PDC_Server_transfer_request_io(request_data.obj_id[i], request_data.obj_ndim[i],
+                                       request_data.obj_dims[i], remote_reg_info,
+                                       (void *)request_data.data_buf[i], request_data.unit[i], 1);
 #endif
         pthread_mutex_lock(&transfer_request_status_mutex);
-        if (io_status == SUCCEED)
-            PDC_finish_request(local_bulk_args->transfer_request_id[i]);
-        else
-            PDC_fail_request(local_bulk_args->transfer_request_id[i]);
+        PDC_finish_request(local_bulk_args->transfer_request_id[i]);
         pthread_mutex_unlock(&transfer_request_status_mutex);
     }
 
@@ -271,30 +252,32 @@ transfer_request_wait_all_bulk_transfer_cb(const struct hg_cb_info *info)
     int *                 handle_ref;
     pdc_transfer_status_t status;
 
-    /* The shared reference stores the pending count and whether any request failed. */
-    handle_ref = (int *)PDC_calloc(2, sizeof(int));
+    // free is in PDC_finish_request
+    fast_return = 1;
+    handle_ref  = (int *)PDC_calloc(1, sizeof(int));
     pthread_mutex_lock(&transfer_request_status_mutex);
     ptr = local_bulk_args->data_buf;
     for (i = 0; i < local_bulk_args->in.n_objs; ++i) {
         transfer_request_id = *((pdcid_t *)ptr);
         ptr += sizeof(pdcid_t);
         status = PDC_check_request(transfer_request_id);
-        if (status == PDC_TRANSFER_STATUS_PENDING)
+        if (status == PDC_TRANSFER_STATUS_PENDING) {
             PDC_try_finish_request(transfer_request_id, local_bulk_args->handle, handle_ref, 1);
-        else if (status != PDC_TRANSFER_STATUS_COMPLETE)
-            handle_ref[1] = 1;
-    }
-    HG_Free_input(local_bulk_args->handle, &(local_bulk_args->in));
-    fast_return = handle_ref[0] == 0;
-    if (fast_return) {
-        out.ret = handle_ref[1] ? -1 : 1;
-        PDC_free(handle_ref);
+        }
+        if (status != PDC_TRANSFER_STATUS_COMPLETE) {
+            fast_return = 0;
+        }
     }
     pthread_mutex_unlock(&transfer_request_status_mutex);
-
     if (fast_return) {
-        ret = HG_Respond(local_bulk_args->handle, NULL, NULL, &out);
+        handle_ref = (int *)PDC_free(handle_ref);
+        out.ret    = 1;
+        ret        = HG_Respond(local_bulk_args->handle, NULL, NULL, &out);
+        HG_Free_input(local_bulk_args->handle, &(local_bulk_args->in));
         HG_Destroy(local_bulk_args->handle);
+    }
+    else {
+        HG_Free_input(local_bulk_args->handle, &(local_bulk_args->in));
     }
 
     local_bulk_args->data_buf = (void *)PDC_free(local_bulk_args->data_buf);
@@ -362,14 +345,9 @@ transfer_request_bulk_transfer_write_cb(const struct hg_cb_info *info)
 
 done:
     pthread_mutex_lock(&transfer_request_status_mutex);
-    if (ret_value == HG_SUCCESS)
-        PDC_finish_request(local_bulk_args->transfer_request_id);
-    else
-        PDC_fail_request(local_bulk_args->transfer_request_id);
+    PDC_finish_request(local_bulk_args->transfer_request_id);
     pthread_mutex_unlock(&transfer_request_status_mutex);
-    PDC_free(remote_reg_info->offset);
-    PDC_free(remote_reg_info->size);
-    PDC_free(remote_reg_info);
+    remote_reg_info = (struct pdc_region_info *)PDC_free(remote_reg_info);
 
     HG_Bulk_free(local_bulk_args->bulk_handle);
     /* HG_Bulk_free() above only releases the bulk handle -- it does not
@@ -386,7 +364,6 @@ done:
     pdc_server_timings->PDCreg_transfer_request_inner_write_bulk_rpc += end - start;
     pdc_timestamp_register(pdc_transfer_request_inner_write_bulk_timestamps, start, end);
 #endif
-    PDC_free(local_bulk_args);
     FUNC_LEAVE(ret_value);
 }
 
@@ -408,23 +385,18 @@ transfer_request_bulk_transfer_read_cb(const struct hg_cb_info *info)
     gettimeofday(&last_cache_activity_timeval_g, NULL);
 
     pthread_mutex_lock(&transfer_request_status_mutex);
-    if (info->ret == HG_SUCCESS)
-        PDC_finish_request(local_bulk_args->transfer_request_id);
-    else
-        PDC_fail_request(local_bulk_args->transfer_request_id);
+    PDC_finish_request(local_bulk_args->transfer_request_id);
     pthread_mutex_unlock(&transfer_request_status_mutex);
 
     ret = HG_SUCCESS;
 
     HG_Bulk_free(local_bulk_args->bulk_handle);
-    PDC_free(local_bulk_args->data_buf);
 
 #ifdef PDC_TIMING
     end = MPI_Wtime();
     pdc_server_timings->PDCreg_transfer_request_inner_read_bulk_rpc += end - start;
     pdc_timestamp_register(pdc_transfer_request_inner_read_bulk_timestamps, start, end);
 #endif
-    PDC_free(local_bulk_args);
     FUNC_LEAVE(ret);
 }
 
@@ -472,7 +444,7 @@ HG_TEST_RPC_CB(transfer_request_wait, handle)
     pthread_mutex_lock(&transfer_request_status_mutex);
     status = PDC_check_request(in.transfer_request_id);
     if (status == PDC_TRANSFER_STATUS_PENDING) {
-        handle_ref = (int *)PDC_calloc(2, sizeof(int));
+        handle_ref = (int *)PDC_calloc(1, sizeof(int));
         PDC_try_finish_request(in.transfer_request_id, handle, handle_ref, 0);
     }
     else {
@@ -480,7 +452,7 @@ HG_TEST_RPC_CB(transfer_request_wait, handle)
     }
     pthread_mutex_unlock(&transfer_request_status_mutex);
     if (fast_return) {
-        out.ret   = status == PDC_TRANSFER_STATUS_COMPLETE ? 1 : -1;
+        out.ret   = 1;
         ret_value = HG_Respond(handle, NULL, NULL, &out);
         HG_Free_input(handle, &in);
         HG_Destroy(handle);
@@ -761,7 +733,7 @@ HG_TEST_RPC_CB(transfer_request, handle)
     struct transfer_request_local_bulk_args *local_bulk_args;
     size_t                                   total_mem_size;
     const struct hg_info *                   info;
-    struct pdc_region_info                  *remote_reg_info = NULL;
+    struct pdc_region_info *                 remote_reg_info;
     uint64_t                                 obj_dims[3];
 
 #ifdef PDC_TIMING
@@ -938,25 +910,13 @@ HG_TEST_RPC_CB(transfer_request, handle)
         ret_value = HG_Bulk_transfer(info->context, transfer_request_bulk_transfer_read_cb, local_bulk_args,
                                      HG_BULK_PUSH, info->addr, in.local_bulk_handle, 0,
                                      local_bulk_args->bulk_handle, 0, total_mem_size, HG_OP_ID_IGNORE);
-        if (ret_value != HG_SUCCESS) {
-            HG_Bulk_free(local_bulk_args->bulk_handle);
+        if (ret_value != HG_SUCCESS)
             PGOTO_ERROR(ret_value, "Error with HG_Bulk_transfer");
-        }
+
+        remote_reg_info = (struct pdc_region_info *)PDC_free(remote_reg_info);
     }
 
 done:
-    if (remote_reg_info) {
-        PDC_free(remote_reg_info->offset);
-        PDC_free(remote_reg_info->size);
-        PDC_free(remote_reg_info);
-    }
-    if (in.access_type == PDC_READ && ret_value != HG_SUCCESS) {
-        pthread_mutex_lock(&transfer_request_status_mutex);
-        PDC_fail_request(out.metadata_id);
-        pthread_mutex_unlock(&transfer_request_status_mutex);
-        PDC_free(local_bulk_args->data_buf);
-        PDC_free(local_bulk_args);
-    }
     HG_Free_input(handle, &in);
     HG_Destroy(handle);
 

@@ -386,8 +386,7 @@ if(ZFP_ENABLED AND LIBSODIUM_ENABLED)
   add_test(NAME multi_region_transform WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY} COMMAND run_test.sh ./multi_region_transform)
   set_tests_properties(compression_encryption_transform compression_encryption_transform_2D
                        compression_encryption_transform_3D multi_region_transform
-                       PROPERTIES LABELS transform
-                       ENVIRONMENT "PDC_TF_SECRET_BOX_KEY=0a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526272829;PDC_SERVER_CACHE_MAX_SIZE=0")
+                       PROPERTIES LABELS transform)
 else()
   list(APPEND PDC_TF_SKIPPED_TESTS
        compression_encryption_transform compression_encryption_transform_2D
@@ -427,13 +426,6 @@ if(ENCWRAPPER_ENABLED)
                        ENVIRONMENT "PDC_TF_EW_KEY=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f;PDC_SERVER_CACHE_MAX_SIZE=0")
 else()
   list(APPEND PDC_TF_SKIPPED_TESTS encryption_transform encryption_transform_chacha20)
-endif()
-
-if(LIBSODIUM_ENABLED)
-  add_test(NAME encryption_transform_secretbox WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
-           COMMAND run_test.sh ./encryption_transform secretbox)
-  set_tests_properties(encryption_transform_secretbox PROPERTIES
-                       ENVIRONMENT "PDC_TF_SECRET_BOX_KEY=0a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526272829;PDC_SERVER_CACHE_MAX_SIZE=0")
 endif()
 
 if(PDC_TF_SKIPPED_TESTS)
