@@ -3,57 +3,35 @@
 #ifdef ENABLE_TF_ENCRYPTION
 #include "pdc_tf_encryption.h"
 
-#include <gcrypt.h>
-#include <pthread.h>
+#include <enc_context.h>
+#include <errno.h>
+#include <unistd.h>
 
 enum { EW_NONCE_BYTES = 12, EW_TAG_BYTES = 16, EW_OVERHEAD = EW_NONCE_BYTES + EW_TAG_BYTES };
 
-static pthread_once_t gcrypt_init_once = PTHREAD_ONCE_INIT;
-static bool           gcrypt_ready;
-
-static void
-init_gcrypt(void)
+static enc_ctx *
+ew_cipher_open(const char *params)
 {
-    gcrypt_ready = gcry_check_version(NULL) != NULL;
-}
-
-static bool
-ew_cipher_open(const char *params, gcry_cipher_hd_t *cipher)
-{
-    int algorithm, mode;
-    if (params && strcmp(params, "gcrypt,aes256") == 0) {
-        algorithm = GCRY_CIPHER_AES256;
-        mode      = GCRY_CIPHER_MODE_GCM;
-    }
-    else if (params && strcmp(params, "gcrypt,chacha20") == 0) {
-        algorithm = GCRY_CIPHER_CHACHA20;
-        mode      = GCRY_CIPHER_MODE_POLY1305;
-    }
+    enc_suite suite;
+    if (params && strcmp(params, "gcrypt,aes256") == 0)
+        suite = ENC_SUITE_AES_256_GCM;
+    else if (params && strcmp(params, "gcrypt,chacha20") == 0)
+        suite = ENC_SUITE_CHACHA20_POLY1305;
     else {
         LOG_ERROR("Expected gcrypt,aes256 or gcrypt,chacha20\n");
-        return false;
-    }
-
-    if (pthread_once(&gcrypt_init_once, init_gcrypt) != 0 || !gcrypt_ready) {
-        LOG_ERROR("Libgcrypt initialization failed\n");
-        return false;
+        return NULL;
     }
 
     unsigned char key[PDC_TF_KEY_BYTES];
     if (!load_encryption_key("PDC_TF_EW_KEY", key))
-        return false;
+        return NULL;
 
-    gcry_error_t error = gcry_cipher_open(cipher, algorithm, mode, 0);
-    if (!error) {
-        error = gcry_cipher_setkey(*cipher, key, sizeof(key));
-        if (error)
-            gcry_cipher_close(*cipher);
-    }
+    enc_ctx    *cipher;
+    enc_status  status = enc_ctx_create(enc_lib_gcrypt, suite, key, sizeof(key), &cipher);
     clear_encryption_key(key);
-    if (error)
-        LOG_ERROR("Libgcrypt cipher setup failed: %s\n", gcry_strerror(error));
-
-    return error == 0;
+    if (status != ENC_OK)
+        LOG_ERROR("Libgcrypt cipher setup failed (enc_wrapper status %d)\n", status);
+    return cipher;
 }
 
 bool
@@ -69,25 +47,25 @@ pdc_tf_builtin_ew_encrypt(pdc_tf_internal_param *internal_param, char *params_st
     if (!ciphertext)
         return false;
 
-    gcry_cipher_hd_t cipher;
-    if (!ew_cipher_open(params_str, &cipher)) {
+    /* Store nonce, encrypted bytes, then authentication tag. */
+    if (getentropy(ciphertext, EW_NONCE_BYTES) != 0) {
+        LOG_ERROR("Libgcrypt encryption failed to generate a nonce: %s\n", strerror(errno));
         free(ciphertext);
         return false;
     }
+    enc_ctx *cipher = ew_cipher_open(params_str);
+    if (!cipher) {
+        free(ciphertext);
+        return false;
+    }
+    enc_status status = enc_ctx_seal(cipher, ciphertext, EW_NONCE_BYTES, NULL, 0, *region_data,
+                                     plaintext_len, ciphertext + EW_NONCE_BYTES, plaintext_len,
+                                     ciphertext + EW_NONCE_BYTES + plaintext_len, EW_TAG_BYTES);
+    enc_ctx_destroy(cipher);
 
-    /* Store nonce, encrypted bytes, then authentication tag. */
-    gcry_randomize(ciphertext, EW_NONCE_BYTES, GCRY_STRONG_RANDOM);
-    gcry_error_t error = gcry_cipher_setiv(cipher, ciphertext, EW_NONCE_BYTES);
-    if (!error)
-        error = gcry_cipher_encrypt(cipher, ciphertext + EW_NONCE_BYTES, plaintext_len, *region_data,
-                                    plaintext_len);
-    if (!error)
-        error = gcry_cipher_gettag(cipher, ciphertext + EW_NONCE_BYTES + plaintext_len, EW_TAG_BYTES);
-    gcry_cipher_close(cipher);
-
-    if (error)
-        LOG_ERROR("Libgcrypt encryption failed: %s\n", gcry_strerror(error));
-    if (error || !save_encryption_region(internal_param, "ew_encrypt", &input_region)) {
+    if (status != ENC_OK)
+        LOG_ERROR("Libgcrypt encryption failed (enc_wrapper status %d)\n", status);
+    if (status != ENC_OK || !save_encryption_region(internal_param, "ew_encrypt", &input_region)) {
         free(ciphertext);
         return false;
     }
@@ -116,23 +94,21 @@ pdc_tf_builtin_ew_decrypt(pdc_tf_internal_param *internal_param, char *params_st
     if (!plaintext)
         return false;
 
-    gcry_cipher_hd_t cipher;
-    if (!ew_cipher_open(params_str, &cipher)) {
+    enc_ctx *cipher = ew_cipher_open(params_str);
+    if (!cipher) {
         free(plaintext);
         return false;
     }
 
     const unsigned char *ciphertext = *region_data;
-    gcry_error_t         error      = gcry_cipher_setiv(cipher, ciphertext, EW_NONCE_BYTES);
-    if (!error)
-        error =
-            gcry_cipher_decrypt(cipher, plaintext, plaintext_len, ciphertext + EW_NONCE_BYTES, plaintext_len);
-    if (!error)
-        error = gcry_cipher_checktag(cipher, ciphertext + EW_NONCE_BYTES + plaintext_len, EW_TAG_BYTES);
-    gcry_cipher_close(cipher);
+    enc_status status = enc_ctx_open(cipher, ciphertext, EW_NONCE_BYTES, NULL, 0,
+                                    ciphertext + EW_NONCE_BYTES, plaintext_len,
+                                    ciphertext + EW_NONCE_BYTES + plaintext_len, EW_TAG_BYTES,
+                                    plaintext, plaintext_len);
+    enc_ctx_destroy(cipher);
 
-    if (error) {
-        LOG_ERROR("Libgcrypt decryption failed: %s\n", gcry_strerror(error));
+    if (status != ENC_OK) {
+        LOG_ERROR("Libgcrypt decryption failed (enc_wrapper status %d)\n", status);
         free(plaintext);
         return false;
     }

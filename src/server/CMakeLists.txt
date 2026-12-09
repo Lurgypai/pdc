@@ -119,6 +119,10 @@ elseif(PDC_ENABLE_SQLITE3)
 else()
     target_link_libraries(pdc_server_lib ${MERCURY_LIBRARY} ${PDC_COMMONS_LIBRARIES} -lm -ldl ${PDC_EXT_LIB_DEPENDENCIES})
 endif()
+if(ENCWRAPPER_ENABLED)
+    target_include_directories(pdc_server_lib PRIVATE "${PDC_ENCWRAPPER_INCLUDE_DIR}")
+    target_link_libraries(pdc_server_lib "${PDC_ENCWRAPPER_LIBRARY}")
+endif()
 
 add_executable(pdc_server
                pdc_server_main.c

@@ -206,24 +206,15 @@ endif()
 # Project Name : PDC, Programming Language : C
 project(PDC C)
 
-# Keep ENCWRAPPER_ROOT_DIR as the existing opt-in for the gcrypt transforms.
-# Use libgcrypt directly for per-region cipher contexts and checked AEAD operations.
+# enc_wrapper supplies the authenticated cipher contexts for ew_encrypt/ew_decrypt.
 if(ENCWRAPPER_ROOT)
-  find_path(PDC_GCRYPT_INCLUDE_DIR NAMES gcrypt.h
-            HINTS "$ENV{GCRYPT_ROOT_DIR}" "${ENCWRAPPER_ROOT}/../gcrypt" PATH_SUFFIXES include)
-  find_library(PDC_GCRYPT_LIBRARY NAMES gcrypt
-               HINTS "$ENV{GCRYPT_ROOT_DIR}" "${ENCWRAPPER_ROOT}/../gcrypt" PATH_SUFFIXES lib lib64)
-  if(NOT PDC_GCRYPT_INCLUDE_DIR OR NOT PDC_GCRYPT_LIBRARY)
-    message(FATAL_ERROR "The ew encryption transforms require libgcrypt. Set GCRYPT_ROOT_DIR to its installation prefix.")
+  find_path(PDC_ENCWRAPPER_INCLUDE_DIR NAMES enc_context.h
+            PATHS "${ENCWRAPPER_ROOT}/include" NO_DEFAULT_PATH)
+  find_library(PDC_ENCWRAPPER_LIBRARY NAMES enc_wrapper
+               PATHS "${ENCWRAPPER_ROOT}/lib" "${ENCWRAPPER_ROOT}/lib64" NO_DEFAULT_PATH)
+  if(NOT PDC_ENCWRAPPER_INCLUDE_DIR OR NOT PDC_ENCWRAPPER_LIBRARY)
+    message(FATAL_ERROR "The ew encryption transforms require an enc_wrapper installation with the AEAD context API. Set ENCWRAPPER_ROOT_DIR to its installation prefix.")
   endif()
-  find_path(PDC_GPG_ERROR_INCLUDE_DIR NAMES gpg-error.h
-            HINTS "$ENV{GPG_ERROR_ROOT_DIR}" "${ENCWRAPPER_ROOT}/../gpgerror" PATH_SUFFIXES include)
-  if(NOT PDC_GPG_ERROR_INCLUDE_DIR)
-    message(FATAL_ERROR "The ew encryption transforms require gpg-error.h. Set GPG_ERROR_ROOT_DIR to its installation prefix.")
-  endif()
-  find_package(Threads REQUIRED)
-  include_directories(${PDC_GCRYPT_INCLUDE_DIR} ${PDC_GPG_ERROR_INCLUDE_DIR})
-  link_libraries(${PDC_GCRYPT_LIBRARY} ${CMAKE_THREAD_LIBS_INIT})
   set(ENCWRAPPER_ENABLED 1)
   add_compile_definitions(ENCWRAPPER_ENABLED=1)
 else()

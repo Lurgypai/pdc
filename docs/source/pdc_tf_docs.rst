@@ -1115,12 +1115,11 @@ Libgcrypt Encryption
 ``gcrypt,aes256`` (AES-256-GCM) and ``gcrypt,chacha20`` (ChaCha20-Poly1305).
 Set ``PDC_TF_EW_KEY`` on each server rank to the same 32-byte hexadecimal key.
 Each region is stored as a random 12-byte nonce, the encrypted bytes, and a
-16-byte authentication tag. Rewrite data created with the previous Libgcrypt
-transform from the original plaintext.
+16-byte authentication tag. Data from the earlier unauthenticated transform
+must be rewritten from the original plaintext.
 
-The existing ``ENCWRAPPER_ROOT_DIR`` build setting enables these transforms.
-Use ``GCRYPT_ROOT_DIR`` and ``GPG_ERROR_ROOT_DIR`` for dependencies installed
-outside standard system locations.
+Set ``ENCWRAPPER_ROOT_DIR`` to an ``enc_wrapper`` installation with the AEAD
+context API and the Libgcrypt backend enabled.
 
 -------------------------------------------------------------------------------
 

@@ -148,6 +148,10 @@ target_link_libraries(pdc
   ${PDC_EXT_LIB_DEPENDENCIES}
   -ldl
 )
+if(ENCWRAPPER_ENABLED)
+  target_include_directories(pdc PRIVATE "${PDC_ENCWRAPPER_INCLUDE_DIR}")
+  target_link_libraries(pdc "${PDC_ENCWRAPPER_LIBRARY}")
+endif()
 pdc_set_lib_options(pdc "pdc" ${PDC_LIBTYPE})
 
 set(PDC_EXPORTED_LIBS pdc ${PDC_EXPORTED_LIBS})
