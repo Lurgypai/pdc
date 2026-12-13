@@ -13,6 +13,7 @@
 
 #define CHUNK_DIM 512
 #define CHUNK_SIZE ((size_t)CHUNK_DIM * (size_t)CHUNK_DIM)
+#define MAX_IN_FLIGHT 256
 
 typedef struct {
     pdcid_t transfer;
@@ -172,17 +173,11 @@ main(int argc, char **argv)
         return EXIT_FAILURE;
     }
     size_t transfer_count = chunk_cols * my_chunk_rows;
+    size_t window_size    = transfer_count < MAX_IN_FLIGHT ? transfer_count : MAX_IN_FLIGHT;
 
-    /* Reads need disjoint destination buffers; writes intentionally reuse one immutable chunk. */
-    size_t buffer_chunks = (access_type == PDC_READ) ? transfer_count : 1;
+    /* Reads need one destination per active transfer. Writes share one immutable chunk. */
+    size_t buffer_chunks = (access_type == PDC_READ) ? window_size : 1;
     size_t chunk_bytes   = CHUNK_SIZE * sizeof(int32_t);
-    if (buffer_chunks > SIZE_MAX / chunk_bytes) {
-        if (rank == 0)
-            fprintf(stderr, "ERROR: buffer allocation size overflow\n");
-        mpi_finalize_if_enabled();
-        return EXIT_FAILURE;
-    }
-
     int32_t *data = malloc(buffer_chunks * chunk_bytes);
     if (data == NULL) {
         fprintf(stderr, "ERROR: rank %d failed to allocate data buffer\n", rank);
@@ -197,7 +192,7 @@ main(int argc, char **argv)
             data[i] = (int32_t)i;
     }
 
-    transfer_slot_t *slots = malloc(transfer_count * sizeof(*slots));
+    transfer_slot_t *slots = malloc(window_size * sizeof(*slots));
     if (slots == NULL) {
         fprintf(stderr, "ERROR: rank %d failed to allocate request metadata\n", rank);
         free(data);
@@ -289,54 +284,55 @@ main(int argc, char **argv)
 
     uint64_t rank_offset_y = (uint64_t)my_chunk_rows * (uint64_t)rank * CHUNK_DIM;
 
-    for (size_t ry = 0; ry < my_chunk_rows; ++ry) {
-        for (size_t rx = 0; rx < chunk_cols; ++rx) {
-            size_t transfer_idx = rx + ry * chunk_cols;
-            uint64_t offset[2] = {(uint64_t)rx * CHUNK_DIM,
-                                  rank_offset_y + (uint64_t)ry * CHUNK_DIM};
+    /* Close each batch to release its bulk handles before starting more transfers. */
+    for (size_t first = 0; first < transfer_count;) {
+        size_t remaining  = transfer_count - first;
+        size_t batch_size = remaining < window_size ? remaining : window_size;
+        for (size_t t = 0; t < batch_size; ++t) {
+            size_t   chunk     = first + t;
+            uint64_t offset[2] = {(uint64_t)(chunk % chunk_cols) * CHUNK_DIM,
+                                  rank_offset_y + (uint64_t)(chunk / chunk_cols) * CHUNK_DIM};
 
-            slots[transfer_idx].remote_region = PDCregion_create(2, offset, region_size);
-            if (slots[transfer_idx].remote_region == 0)
+            slots[t].remote_region = PDCregion_create(2, offset, region_size);
+            if (slots[t].remote_region == 0)
                 fatal_api(rank, "PDCregion_create(remote)");
 
             if (dg_id != 0 &&
-                PDCtf_attach_to_region(dg_id, obj, slots[transfer_idx].remote_region, "unencrypted",
-                                       enc_target) < 0)
+                PDCtf_attach_to_region(dg_id, obj, slots[t].remote_region, "unencrypted", enc_target) < 0)
                 fatal_api(rank, "PDCtf_attach_to_region");
 
-            int32_t *chunk_data =
-                (access_type == PDC_READ) ? data + transfer_idx * CHUNK_SIZE : data;
+            int32_t *chunk_data = (access_type == PDC_READ) ? data + t * CHUNK_SIZE : data;
 
-            slots[transfer_idx].transfer = PDCregion_transfer_create(
-                chunk_data, access_type, obj, local_region, slots[transfer_idx].remote_region);
-            if (slots[transfer_idx].transfer == 0)
+            slots[t].transfer =
+                PDCregion_transfer_create(chunk_data, access_type, obj, local_region, slots[t].remote_region);
+            if (slots[t].transfer == 0)
                 fatal_api(rank, "PDCregion_transfer_create");
 
-            if (PDCregion_transfer_start(slots[transfer_idx].transfer) < 0)
+            if (PDCregion_transfer_start(slots[t].transfer) < 0)
                 fatal_api(rank, "PDCregion_transfer_start");
         }
-    }
 
-    /* All transfers are started before the first wait, preserving the original concurrency. */
-    for (size_t t = 0; t < transfer_count; ++t) {
-        if (PDCregion_transfer_wait(slots[t].transfer) < 0)
-            fatal_api(rank, "PDCregion_transfer_wait");
-        if (PDCregion_transfer_close(slots[t].transfer) < 0)
-            fatal_api(rank, "PDCregion_transfer_close");
-        if (PDCregion_close(slots[t].remote_region) < 0)
-            fatal_api(rank, "PDCregion_close(remote)");
-    }
+        for (size_t t = 0; t < batch_size; ++t) {
+            if (PDCregion_transfer_wait(slots[t].transfer) < 0)
+                fatal_api(rank, "PDCregion_transfer_wait");
+            if (PDCregion_transfer_close(slots[t].transfer) < 0)
+                fatal_api(rank, "PDCregion_transfer_close");
+            if (PDCregion_close(slots[t].remote_region) < 0)
+                fatal_api(rank, "PDCregion_close(remote)");
+        }
 
-    if (access_type == PDC_READ) {
-        for (size_t t = 0; t < transfer_count; t++) {
-            for (size_t i = 0; i < CHUNK_SIZE; i++) {
-                if (data[t * CHUNK_SIZE + i] != (int32_t)i) {
-                    fprintf(stderr, "ERROR: rank %d read incorrect data in chunk %zu at element %zu\n", rank,
-                            t, i);
-                    fatal_api(rank, "read verification");
+        if (access_type == PDC_READ) {
+            for (size_t t = 0; t < batch_size; ++t) {
+                for (size_t i = 0; i < CHUNK_SIZE; ++i) {
+                    if (data[t * CHUNK_SIZE + i] != (int32_t)i) {
+                        fprintf(stderr, "ERROR: rank %d read incorrect data in chunk %zu at element %zu\n",
+                                rank, first + t, i);
+                        fatal_api(rank, "read verification");
+                    }
                 }
             }
         }
+        first += batch_size;
     }
 
     if (PDCregion_close(local_region) < 0)
