@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef ENABLE_MPI
 #include <mpi.h>
@@ -54,6 +55,31 @@ fatal_api(int rank, const char *what)
     MPI_Abort(MPI_COMM_WORLD, 1);
 #endif
     exit(EXIT_FAILURE);
+}
+
+static double
+write_clock(int rank)
+{
+    struct timespec now;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+        fatal_api(rank, "clock_gettime");
+    return (double)now.tv_sec + (double)now.tv_nsec * 1e-9;
+}
+
+static void
+report_write_timings(int rank, double api_return, double native_complete)
+{
+    double elapsed[2] = {api_return, native_complete};
+#ifdef ENABLE_MPI
+    double local[2] = {api_return, native_complete};
+    if (MPI_Reduce(local, elapsed, 2, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD) != MPI_SUCCESS)
+        fatal_api(rank, "MPI_Reduce");
+#endif
+    if (rank == 0) {
+        printf("api_return\t%.9f\n", elapsed[0]);
+        printf("native_complete\t%.9f\n", elapsed[1]);
+    }
 }
 
 int
@@ -283,6 +309,14 @@ main(int argc, char **argv)
         fatal_api(rank, "PDCregion_create(local)");
 
     uint64_t rank_offset_y = (uint64_t)my_chunk_rows * (uint64_t)rank * CHUNK_DIM;
+    double write_start = 0.0, api_return = 0.0, native_complete = 0.0;
+    if (access_type == PDC_WRITE) {
+#ifdef ENABLE_MPI
+        if (MPI_Barrier(MPI_COMM_WORLD) != MPI_SUCCESS)
+            fatal_api(rank, "MPI_Barrier");
+#endif
+        write_start = write_clock(rank);
+    }
 
     /* Close each batch to release its bulk handles before starting more transfers. */
     for (size_t first = 0; first < transfer_count;) {
@@ -311,10 +345,15 @@ main(int argc, char **argv)
             if (PDCregion_transfer_start(slots[t].transfer) < 0)
                 fatal_api(rank, "PDCregion_transfer_start");
         }
+        int last_write_batch = access_type == PDC_WRITE && batch_size == remaining;
+        if (last_write_batch)
+            api_return = write_clock(rank) - write_start;
 
         for (size_t t = 0; t < batch_size; ++t) {
             if (PDCregion_transfer_wait(slots[t].transfer) < 0)
                 fatal_api(rank, "PDCregion_transfer_wait");
+            if (last_write_batch && t + 1 == batch_size)
+                native_complete = write_clock(rank) - write_start;
             if (PDCregion_transfer_close(slots[t].transfer) < 0)
                 fatal_api(rank, "PDCregion_transfer_close");
             if (PDCregion_close(slots[t].remote_region) < 0)
@@ -334,6 +373,9 @@ main(int argc, char **argv)
         }
         first += batch_size;
     }
+
+    if (access_type == PDC_WRITE)
+        report_write_timings(rank, api_return, native_complete);
 
     if (PDCregion_close(local_region) < 0)
         fatal_api(rank, "PDCregion_close(local)");
